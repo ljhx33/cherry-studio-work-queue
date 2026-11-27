@@ -1,0 +1,83 @@
+diff --git a/src/renderer/components/composer/variants/AgentComposer.tsx b/src/renderer/components/composer/variants/AgentComposer.tsx
+index dfc4aac..cb6af35 100644
+--- a/src/renderer/components/composer/variants/AgentComposer.tsx
++++ b/src/renderer/components/composer/variants/AgentComposer.tsx
+@@ -79,7 +79,6 @@ import {
+ } from '@renderer/utils/input'
+ import type { ComposerAttachment } from '@renderer/utils/message/composerAttachment'
+ import { resolveReasoningEffortForModel } from '@renderer/utils/model'
+-import { AGENT_RUNTIME_CAPABILITIES } from '@shared/ai/agentRuntimeCapabilities'
+ import type { ComposerQueuedMessagePayload } from '@shared/ai/transport'
+ import type { AgentEntity } from '@shared/data/types/agent'
+ import type { KnowledgeBase } from '@shared/data/types/knowledge'
+@@ -636,7 +635,6 @@ const AgentComposerInner = ({
+   const [text, setTextState] = useState(() => initialDraft.text)
+   const [draftTokens, setDraftTokens] = useState<ComposerSerializedToken[]>(() => initialDraft.tokens)
+   const supportsPlan = !!agent && getPermissionModeCards(agent.type).some((card) => card.mode === 'plan')
+-  const nativeFollowUp = !!agent && AGENT_RUNTIME_CAPABILITIES[agent.type].nativeFollowUp
+   const [isDirectSending, setIsDirectSending] = useState(false)
+   const directSendInFlightRef = useRef(false)
+   const releaseFollowupEditRef = useRef<() => void>(() => {})
+@@ -1499,9 +1497,7 @@ const AgentComposerInner = ({
+       // Busy (streaming) → queue the follow-up; the head auto-drains when the session goes idle and
+       // the dock lets the user steer/edit/remove items. The steer shortcut opts out of the queue and
+       // falls through to the direct send below, mirroring the dock's "insert" action.
+-      // A runtime with a durable native queue receives the follow-up at once so it survives a crash.
+-      const followUp = isStreaming && !options?.steer && !steerWhileBusy
+-      if (followUp && !nativeFollowUp) {
++      if (isStreaming && !options?.steer && !steerWhileBusy) {
+         enqueueFollowup(draft, payload)
+         clearCurrentDraft()
+         return
+@@ -1510,7 +1506,7 @@ const AgentComposerInner = ({
+       directSendInFlightRef.current = true
+       setIsDirectSending(true)
+       try {
+-        const sent = await sendQueuedPayload(payload, followUp)
++        const sent = await sendQueuedPayload(payload)
+         if (sent) clearCurrentDraft()
+       } finally {
+         directSendInFlightRef.current = false
+@@ -1523,7 +1519,6 @@ const AgentComposerInner = ({
+       enqueueFollowup,
+       isStreaming,
+       model,
+-      nativeFollowUp,
+       sendDisabled,
+       sendQueuedPayload,
+       steerWhileBusy,
+diff --git a/src/renderer/components/composer/variants/__tests__/AgentComposer.test.tsx b/src/renderer/components/composer/variants/__tests__/AgentComposer.test.tsx
+index 4220860..3d38f3c 100644
+--- a/src/renderer/components/composer/variants/__tests__/AgentComposer.test.tsx
++++ b/src/renderer/components/composer/variants/__tests__/AgentComposer.test.tsx
+@@ -4888,11 +4888,7 @@ describe('AgentComposer', () => {
+     expect(getQueueDock()).toBeTruthy()
+   })
+ 
+-  // A dock item lives in window memory; Durable must receive the follow-up so it survives a crash.
+-  it.each([
+-    { steer: false, followUp: true },
+-    { steer: true, followUp: undefined }
+-  ])('sends a busy Pi Durable message at once (steer: $steer)', async ({ steer, followUp }) => {
++  it.each([false, true])('queues busy Pi Durable messages unless explicitly steered (steer: %s)', async (steer) => {
+     render(
+       <AgentComposer
+         agentId="agent-1"
+@@ -4908,9 +4904,14 @@ describe('AgentComposer', () => {
+       await mocks.surfaceProps?.onSendDraft({ text: 'hello', tokens: [] }, { steer })
+     })
+ 
+-    expect(getQueueDock()).toBeFalsy()
+-    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+-    expect(mocks.sendMessage.mock.calls[0][1].body.followUp).toBe(followUp)
++    if (steer) {
++      expect(getQueueDock()).toBeFalsy()
++      expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
++      expect(mocks.sendMessage.mock.calls[0][1].body.followUp).toBeUndefined()
++    } else {
++      expect(getQueueDock()).toBeTruthy()
++      expect(mocks.sendMessage).not.toHaveBeenCalled()
++    }
+   })
+ 
+   it('sends a follow-up immediately while background tasks remain after the foreground stream ends', async () => {
